@@ -15,6 +15,7 @@ public static class ServiceCollectionExtensions
 
         services.AddHttpClient(TemplateImageInliner.HttpClientName);
         services.AddSingleton<BrowserPool>();
+        services.AddSingleton<PooledFetcher>();
         services.AddSingleton<TemplateImageInliner>();
         services.AddSingleton<IPdfRenderer, PdfRenderer>();
         services.AddHostedService<BrowserWarmUpService>();

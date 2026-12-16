@@ -81,6 +81,11 @@ public sealed class PdfRequest
     /// Blocking third-party fonts, analytics or trackers speeds up rendering. Added to the server's BlockedUrls.</summary>
     public string[]? BlockUrls { get; set; }
 
+    /// <summary>URL patterns (wildcard '*') downloaded through the server's shared connection pool instead of by the
+    /// browser. Much faster for pages with many images on a slow or HTTP/1.1 server. Cookies are not sent for these
+    /// requests. Added to the server's PooledFetchUrls.</summary>
+    public string[]? PooledFetchUrls { get; set; }
+
     /// <summary>Embed a document outline (bookmarks) generated from headings.</summary>
     public bool? Outline { get; set; }
 

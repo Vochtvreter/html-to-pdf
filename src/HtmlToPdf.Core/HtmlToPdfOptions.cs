@@ -51,8 +51,9 @@ public sealed class HtmlToPdfOptions
     public bool InlineTemplateImages { get; set; } = true;
 
     /// <summary>Run every job in the browser's shared default context instead of a fresh incognito context.
-    /// Jobs then share the HTTP and image cache (logos, CSS, fonts, repeated photos are fetched and decoded once),
-    /// which is much faster for heavy reports, but cookies/storage are shared too. Only enable for trusted sites.</summary>
+    /// Jobs then share the HTTP cache and cookies/storage. Only enable for trusted sites. Note: jobs then also share
+    /// Chrome's limit of 6 connections per host, which makes concurrent jobs against an HTTP/1.1 server much slower,
+    /// and only resources with cache headers are reused. <see cref="PooledFetchUrls"/> is usually the better choice.</summary>
     public bool ShareBrowserContext { get; set; }
 
     /// <summary>Retry a job once on a fresh browser when its browser crashed mid-render.</summary>
@@ -60,6 +61,17 @@ public sealed class HtmlToPdfOptions
 
     /// <summary>URL patterns (wildcard '*') that pages are never allowed to load, for every request.</summary>
     public string[] BlockedUrls { get; set; } = [];
+
+    /// <summary>URL patterns (wildcard '*') whose requests are downloaded through one shared .NET connection pool
+    /// instead of by each job's browser context, for every request. See <see cref="PooledFetcher"/>.
+    /// Use for heavy, cookie-less resources such as report photos, e.g. "https://reports.example.com/files/*".</summary>
+    public string[] PooledFetchUrls { get; set; } = [];
+
+    /// <summary>Maximum parallel connections per server for pooled fetches (shared by all jobs).</summary>
+    public int PooledFetchMaxConnectionsPerServer { get; set; } = 32;
+
+    /// <summary>Largest response a pooled fetch will buffer; larger ones are left to the browser.</summary>
+    public long PooledFetchMaxBytes { get; set; } = 32 * 1024 * 1024;
 
     /// <summary>Extra Chromium command line switches.</summary>
     public string[] ExtraBrowserArgs { get; set; } = [];

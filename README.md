@@ -16,7 +16,7 @@ Chrome-based converters slow or crash under load is how the browser is driven, n
 | Memory creeps up over time | Each browser is recycled after N renders (default 500), gracefully: new jobs go to a fresh browser, the old one is closed when its running jobs finish. |
 | A browser crash takes the service down | A crashed browser is detected and replaced automatically, and the jobs that were running on it are retried once on the new browser. |
 | Restarts stop all work | Recycling is rolling: no job ever waits for a restart. |
-| Every job re-downloads all images | Optional `ShareBrowserContext`: jobs share the HTTP/image cache (for trusted sites). |
+| Every job downloads ~100 images over Chrome's 6 connections per host | Optional `pooledFetchUrls`: matching resources (report photos) are downloaded by one shared .NET connection pool with warm keep-alive connections and up to 32 parallel connections per server. |
 | Logos in header/footer stay blank | Chrome renders header/footer templates offline. Remote `<img>` sources in templates are downloaded once, cached and inlined as data URIs. |
 | Images not loaded yet when printing | After the page settles, the service forces lazy images to load and waits for all images and web fonts. |
 
@@ -57,6 +57,11 @@ curl -o report.pdf -X POST http://localhost:8080/pdf \
 - **Block Google Fonts.** The page maps `Inter` to the local Liberation Sans, and the reference PDF uses Liberation
   Sans, but the page also loads Inter from Google Fonts, which would win. Blocking `fonts.googleapis.com` and
   `fonts.gstatic.com` gives the reference fonts and saves the downloads.
+- **Block the thumbnails.** The page contains a thumbnail strip (52 images) that is hidden in print. Blocking
+  `*/files/Thumbnail/*` gives a byte-for-byte identical PDF with half the image downloads.
+- **Pool the photo downloads.** The report server speaks HTTP/1.1, so Chrome fetches the ~55 photos over at most
+  6 connections per job. `pooledFetchUrls: ["https://reports.example.com/files/*"]` downloads them through
+  the service's shared connection pool instead.
 - Margins: top `20mm`, bottom `0.4in`, left/right `10mm`. Chrome adds its own padding below a footer template, so
   the footer uses `margin-bottom:-12px` to sit where Gotenberg's did.
 
@@ -69,6 +74,17 @@ Smoke test against the real page (Docker, 4 cores, JavaScript off), all requests
 | 24 | none (8 parallel) | 18.4 s | 12.2 s / 18.3 s | 895 MB |
 | 48 | none (8 parallel) | 35.5 s | 18.3 s / 35.3 s | 910 MB |
 | 12 | `--cpus=2 --memory=1g` (4 parallel) | 17.2 s | 11.6 s / 17.0 s | 500 MB |
+
+After the tuning above (pooled photo downloads, thumbnails blocked, `load` instead of `networkidle0`, streamed
+PDF transfer), same machine, real report server, identical PDF:
+
+| Simultaneous requests | Before: wall / median | After: wall / median | Peak memory before / after | CPU per PDF before / after |
+| --- | --- | --- | --- | --- |
+| 1 | 4.0 s | 1.4 s | 448 / 416 MB | 1.7 / 1.6 s |
+| 12 | 16.9 s for 24 / 5.7 s | 7.0 s for 24 / 2.8 s | 1041 / 810 MB | 1.5 / 0.9 s |
+| 48 | 35.7 s / 20.5 s | 12.3 s / 7.4 s | 1123 / 911 MB | 1.6 / 0.9 s |
+
+See [docs/performance.md](docs/performance.md) for everything that was measured, including what did not help.
 
 With JavaScript on, 12 simultaneous requests took 38.6 s and peaked at 2.9 GB; in a 1 GB container Chrome's
 renderers ran out of memory and 10 of 12 failed with `502 Page crashed` (the service itself stayed up).
@@ -100,7 +116,7 @@ HTTP error), `429` queue full (retry later), `504` render timed out.
 | `scale` | `1` | 0.1–2. |
 | `marginTop/Bottom/Left/Right` | `10mm` | Top defaults to `25mm` with a header, bottom to `18mm` with a footer. |
 | `pageRanges` | all | e.g. `"1-3, 5"`. |
-| `waitUntil` | `networkidle0` | `load`, `domcontentloaded`, `networkidle0`, `networkidle2`. |
+| `waitUntil` | `networkidle0`, or `load` when `disableJavaScript` is true | `load`, `domcontentloaded`, `networkidle0`, `networkidle2`. Without JavaScript nothing can load after the load event, so waiting another 500 ms for network idle only adds latency. |
 | `waitForSelector` | | CSS selector that must exist before printing. |
 | `waitForFunction` | | JS expression that must become truthy, e.g. `window.reportReady === true`. |
 | `waitForImages` | `true` | Wait for all images (lazy ones too) and fonts. |
@@ -110,6 +126,7 @@ HTTP error), `429` queue full (retry later), `504` render timed out.
 | `viewportWidth/Height` | `1280x1024` | |
 | `disableJavaScript` | `false` | Print the server-rendered HTML only. Much cheaper for pre-rendered pages (e.g. Blazor Server with prerendering: no SignalR circuit per PDF). |
 | `blockUrls` | | URL patterns the page may not load (`*` wildcard), e.g. `["*fonts.googleapis.com*"]`. Uses Chrome's network-level blocking, no per-request interception cost. |
+| `pooledFetchUrls` | | URL patterns (`*` wildcard) downloaded by the service's shared connection pool instead of by Chrome, e.g. `["https://reports.example.com/files/*"]`. Much faster for image-heavy pages on a slow or HTTP/1.1 server. Cookies are not sent for these requests; on any error the request falls back to Chrome. |
 | `httpHeaders` | | Extra headers for every request the page makes (auth, `Accept-Language`). |
 | `outline` / `tagged` | `false` | PDF bookmarks / tagged (accessible) PDF. |
 
@@ -127,12 +144,14 @@ Settings live in the `HtmlToPdf` section of `appsettings.json` and can be set wi
 | `DefaultTimeoutMs` / `MaxTimeoutMs` | `60000` / `180000` | |
 | `AllowedHosts` | any | Restrict which hosts may be printed (`reports.example.com`, `*.example.com`). Strongly recommended when the service is reachable by others, to prevent it being used to reach internal addresses. |
 | `AllowHtmlContent` | `true` | Allow the `html` field. |
-| `ShareBrowserContext` | `false` | Share cache/cookies between jobs (faster for image-heavy trusted pages). Default: incognito context per job. |
+| `ShareBrowserContext` | `false` | Share cache/cookies between jobs. Default: incognito context per job. Not recommended for speed: jobs then share Chrome's 6 connections per host (4x slower with 12 concurrent jobs against an HTTP/1.1 server), and only resources with cache headers are reused. Use `PooledFetchUrls`. |
 | `RetryOnBrowserCrash` | `true` | Retry a job once if its browser crashed. |
 | `InlineTemplateImages` | `true` | Inline remote images in header/footer templates. |
 | `ExecutablePath` | | Chrome binary. Without it (outside Docker), a matching `chrome-headless-shell` is downloaded on first start. |
 | `WarmUpOnStart` | `true` | Start browsers at boot. |
 | `BlockedUrls` | | URL patterns blocked for every request (added to the request's `blockUrls`). |
+| `PooledFetchUrls` | | URL patterns fetched through the shared pool for every request (added to the request's `pooledFetchUrls`). |
+| `PooledFetchMaxConnectionsPerServer` | `32` | Parallel connections per server, shared by all jobs. |
 | `ExtraBrowserArgs` | | Extra Chromium switches. |
 
 The date in a footer (`<span class="date">`) uses the container's time zone: set `TZ`.

@@ -55,4 +55,22 @@ public class PdfOptionsTests
     [InlineData("other.com", "example.com", false)]
     public void Host_allow_list(string host, string pattern, bool expected) =>
         Assert.Equal(expected, PdfRenderer.HostMatches(host, pattern));
+
+    [Theory]
+    [InlineData("20mm", 0.7875)] // Puppeteer uses 3.78 px/mm; kept identical so output does not change
+    [InlineData("0.4in", 0.4)]
+    [InlineData("1cm", 0.39375)]
+    [InlineData("96px", 1.0)]
+    [InlineData("48", 0.5)]
+    [InlineData("", 0.0)]
+    public void Css_lengths_convert_to_inches(string value, double expected) =>
+        Assert.Equal(expected, (double)PdfRenderer.ToInches(value), 3);
+
+    [Fact]
+    public void Default_wait_is_load_when_javascript_is_off()
+    {
+        Assert.Equal(PuppeteerSharp.WaitUntilNavigation.Load, PdfRenderer.ParseWaitUntil(null, javaScriptDisabled: true));
+        Assert.Equal(PuppeteerSharp.WaitUntilNavigation.Networkidle0, PdfRenderer.ParseWaitUntil(null, javaScriptDisabled: false));
+        Assert.Equal(PuppeteerSharp.WaitUntilNavigation.Networkidle0, PdfRenderer.ParseWaitUntil("networkidle0", javaScriptDisabled: true));
+    }
 }
