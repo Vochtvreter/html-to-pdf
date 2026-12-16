@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HtmlToPdf.Api/HtmlToPdf.Api.csproj" />
+    <Project Path="src/HtmlToPdf.Core/HtmlToPdf.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HtmlToPdf.Tests/HtmlToPdf.Tests.csproj" />
+  </Folder>
+</Solution>

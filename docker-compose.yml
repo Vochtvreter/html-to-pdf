@@ -1,0 +1,21 @@
+services:
+  htmltopdf:
+    build: .
+    image: htmltopdf:latest
+    ports:
+      - "8080:8080"
+    environment:
+      # 0 = 2 x CPU cores. Lower it if the pages you print are very heavy.
+      HtmlToPdf__MaxConcurrentRenders: "0"
+      HtmlToPdf__BrowserCount: "1"
+      HtmlToPdf__MaxQueueLength: "200"
+      # HtmlToPdf__AllowedHosts__0: "reports.example.com"
+      TZ: "Europe/Brussels"
+    # Chrome needs some shared memory headroom; we already pass --disable-dev-shm-usage, this is extra safety.
+    shm_size: "256m"
+    init: true
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2g
