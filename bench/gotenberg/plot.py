@@ -6,9 +6,9 @@ import matplotlib.pyplot as plt
 SERIES = [  # config, label, color, dash
     ('ours', 'Our service', '#257de0', '-'),
     ('g840-tuned', 'Gotenberg 8.40 tuned', '#f47230', '-'),
-    ('g840-default', 'Gotenberg 8.40 default', '#f47230', (0, (4, 3))),
+    ('g840-default', 'Gotenberg 8.40 standard', '#f47230', (0, (4, 3))),
     ('g826-tuned', 'Gotenberg 8.26 tuned', '#00b894', '-'),
-    ('g826-default', 'Gotenberg 8.26 default', '#00b894', (0, (4, 3))),
+    ('g826-default', 'Gotenberg 8.26 standard', '#00b894', (0, (4, 3))),
 ]
 LIMITS = [('4cpu', '4 CPU, no memory limit'), ('2cpu-1g', '2 CPU, 1 GB memory')]
 TEXT, TEXT2, GRID = '#191919', '#666666', '#e6e6e6'
@@ -40,7 +40,7 @@ def metric_fig(rows, key, title, ylabel, path, fmt=lambda v: v, ymax=None, note=
     fig.tight_layout(rect=(0, 0, 1, 0.9)); fig.savefig(path, dpi=150); plt.close(fig)
 
 def ablation_fig(rows, path):
-    steps = [('g840-default', 'Gotenberg 8.40, default'),
+    steps = [('g840-default', 'Gotenberg 8.40, standard'),
              ('abl-0-gotenberg-like', 'Our service, same request\nas Gotenberg (JS on)'),
              ('abl-1-js-off', '+ JavaScript off'),
              ('abl-2-load-wait', '+ wait for "load", not network idle'),
@@ -61,20 +61,28 @@ def ablation_fig(rows, path):
         for yi, (label, v, r) in zip(y, vals):
             note = f'{v:.2f}/s' + (f'  ({r["failed"]} failed)' if r and r['failed'] else '')
             ax.text(v, yi, '  ' + note, va='center', fontsize=11, color=TEXT)
-        ax.set_yticks(list(y)); ax.set_yticklabels([v[0] for v in vals], fontsize=11)
+        ax.set_yticks(list(y)); ax.set_yticklabels([v[0] for v in vals], fontsize=12, color=TEXT)
         ax.set_title(f'{c} at the same time (4 CPU)', loc='left', fontsize=13, color=TEXT2)
         ax.set_xlim(0, max(v[1] for v in vals) * 1.45); ax.grid(axis='x', color=GRID); ax.set_axisbelow(True)
         for s in ('top', 'right'): ax.spines[s].set_visible(False)
         ax.set_xlabel('successful PDFs per second')
-    fig.suptitle('Where the speed comes from', x=0.02, ha='left', fontsize=16, fontweight='bold', color=TEXT)
+    fig.suptitle('Where the speed comes from, step by step', x=0.02, ha='left', fontsize=16, fontweight='bold', color=TEXT)
     fig.tight_layout(); fig.savefig(path, dpi=150); plt.close(fig)
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('main'); ap.add_argument('ablation', nargs='?'); ap.add_argument('--out', default='charts')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); rows = load(a.main)
-    metric_fig(rows, 'pdf_per_s', 'Throughput (higher is better)', 'successful PDFs / s', f'{a.out}/throughput.png', lambda r: r['pdf_per_s'])
-    metric_fig(rows, 'p95_s', 'Wait time, 95th percentile (lower is better)', 'seconds', f'{a.out}/latency.png', lambda r: r['p95_s'])
-    metric_fig(rows, 'peak_mb', 'Peak container memory (lower is better)', 'MB', f'{a.out}/memory.png', lambda r: r['peak_mb'])
-    metric_fig(rows, 'failed', 'Failed requests (lower is better)', '% of requests', f'{a.out}/failures.png', lambda r: round(100 * r['failed'] / r['n']), ymax=105,
+    metric_fig(rows, 'pdf_per_s', 'Speed: 2.0–2.7× tuned Gotenberg', 'finished PDFs per second',
+               f'{a.out}/throughput.png', lambda r: r['pdf_per_s'])
+    metric_fig(rows, 'p95_s', 'Waiting time: shortest for ours', 'seconds (95% of requests faster)',
+               f'{a.out}/latency.png', lambda r: r['p95_s'])
+    metric_fig(rows, 'cpu_s_per_pdf', 'CPU per PDF: 2–2.6× less than tuned',
+               'CPU seconds per finished PDF', f'{a.out}/cpu.png',
+               lambda r: r['cpu_s_per_pdf'] if r['ok'] and r['cpu_s_per_pdf'] <= 20 else None, ymax=16,
+               note='Standard Gotenberg: 14 s for one PDF, and more when it fails')
+    metric_fig(rows, 'peak_mb', 'Peak memory: 1.7× less on a 1 GB server', 'MB',
+               f'{a.out}/memory.png', lambda r: r['peak_mb'])
+    metric_fig(rows, 'failed', 'Failed requests: none for ours', '% of requests',
+               f'{a.out}/failures.png', lambda r: round(100 * r['failed'] / r['n']), ymax=105,
                note='Our service and both tuned Gotenbergs: 0 failures')
     if a.ablation: ablation_fig(load(a.ablation) + rows, f'{a.out}/ablation.png')
