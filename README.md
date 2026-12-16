@@ -12,9 +12,11 @@ Chrome-based converters slow or crash under load is how the browser is driven, n
 | Problem | What this service does |
 | --- | --- |
 | Starting a browser (or a heavy browser setup) per document | One long-lived, warm `chrome-headless-shell` process (the stripped-down headless build of Chrome). Each job gets its own **incognito browser context** in that process: isolated cookies/storage, created in milliseconds. |
-| Everything runs at once, memory spikes, the process is OOM-killed | A hard cap on parallel renders (default `2 x CPU cores`). Extra requests wait in a queue. When the queue is full the service answers `503` with `Retry-After` instead of crashing. |
+| Everything runs at once, memory spikes, the process is OOM-killed | A hard cap on parallel renders (default `2 x CPU cores`). Extra requests wait in a queue. When the queue is full the service answers `429` with `Retry-After` instead of crashing. |
 | Memory creeps up over time | Each browser is recycled after N renders (default 500), gracefully: new jobs go to a fresh browser, the old one is closed when its running jobs finish. |
-| A browser crash takes the service down | A crashed browser is detected and replaced automatically; only the jobs in flight on it fail. |
+| A browser crash takes the service down | A crashed browser is detected and replaced automatically, and the jobs that were running on it are retried once on the new browser. |
+| Restarts stop all work | Recycling is rolling: no job ever waits for a restart. |
+| Every job re-downloads all images | Optional `ShareBrowserContext`: jobs share the HTTP/image cache (for trusted sites). |
 | Logos in header/footer stay blank | Chrome renders header/footer templates offline. Remote `<img>` sources in templates are downloaded once, cached and inlined as data URIs. |
 | Images not loaded yet when printing | After the page settles, the service forces lazy images to load and waits for all images and web fonts. |
 
@@ -53,7 +55,7 @@ curl -o report.pdf -X POST http://localhost:8080/pdf \
 | `GET /stats` | Pool statistics: active renders, queued requests, browsers, renders completed. |
 
 Errors are `application/problem+json`: `400` invalid request, `502` page could not be loaded (or returned an
-HTTP error), `503` queue full (retry later), `504` render timed out.
+HTTP error), `429` queue full (retry later), `504` render timed out.
 
 ### Request body
 
@@ -90,12 +92,14 @@ Settings live in the `HtmlToPdf` section of `appsettings.json` and can be set wi
 | Setting | Default | |
 | --- | --- | --- |
 | `MaxConcurrentRenders` | `0` (= 2 x cores) | Hard cap on parallel renders. The main knob: lower it for very heavy pages. |
-| `MaxQueueLength` | `200` | Requests allowed to wait. Beyond this: `503`. `0` = unlimited. |
+| `MaxQueueLength` | `200` | Requests allowed to wait. Beyond this: `429`. `0` = unlimited. |
 | `BrowserCount` | `1` | Chrome processes. More than one spreads work and limits the impact of a crash. |
 | `RecycleBrowserAfterRenders` | `500` | `0` = never. |
 | `DefaultTimeoutMs` / `MaxTimeoutMs` | `60000` / `180000` | |
 | `AllowedHosts` | any | Restrict which hosts may be printed (`reports.example.com`, `*.example.com`). Strongly recommended when the service is reachable by others, to prevent it being used to reach internal addresses. |
 | `AllowHtmlContent` | `true` | Allow the `html` field. |
+| `ShareBrowserContext` | `false` | Share cache/cookies between jobs (faster for image-heavy trusted pages). Default: incognito context per job. |
+| `RetryOnBrowserCrash` | `true` | Retry a job once if its browser crashed. |
 | `InlineTemplateImages` | `true` | Inline remote images in header/footer templates. |
 | `ExecutablePath` | | Chrome binary. Without it (outside Docker), a matching `chrome-headless-shell` is downloaded on first start. |
 | `WarmUpOnStart` | `true` | Start browsers at boot. |

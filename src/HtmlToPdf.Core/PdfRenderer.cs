@@ -60,26 +60,22 @@ public sealed class PdfRenderer(
                 footer = await inliner.InlineAsync(footer, token);
             }
 
-            await using var lease = await pool.AcquireAsync(token);
-            var queuedMs = sw.ElapsedMilliseconds;
-
-            var context = await lease.Browser.CreateBrowserContextAsync();
-            try
+            for (var attempt = 1; ; attempt++)
             {
-                var pdf = await RenderInContextAsync(context, request, header, footer, timeoutMs, token);
-                logger.LogInformation("Rendered {Target} in {Elapsed} ms (queued {Queued} ms, {Bytes} bytes)",
-                    Describe(request), sw.ElapsedMilliseconds, queuedMs, pdf.Length);
-                return pdf;
-            }
-            finally
-            {
+                await using var lease = await pool.AcquireAsync(token);
+                var queuedMs = sw.ElapsedMilliseconds;
                 try
                 {
-                    await context.CloseAsync();
+                    var pdf = await RenderOnBrowserAsync(lease.Browser, request, header, footer, timeoutMs, token);
+                    logger.LogInformation("Rendered {Target} in {Elapsed} ms (queued {Queued} ms, {Bytes} bytes)",
+                        Describe(request), sw.ElapsedMilliseconds, queuedMs, pdf.Length);
+                    return pdf;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (attempt == 1 && _options.RetryOnBrowserCrash && !lease.Browser.IsConnected
+                                           && !token.IsCancellationRequested)
                 {
-                    logger.LogDebug(ex, "Failed to close browser context");
+                    // Only this job is retried; other jobs on the crashed browser retry themselves.
+                    logger.LogWarning(ex, "Browser crashed while rendering {Target}; retrying once on a new browser", Describe(request));
                 }
             }
         }
@@ -93,10 +89,48 @@ public sealed class PdfRenderer(
         }
     }
 
-    private async Task<byte[]> RenderInContextAsync(
-        IBrowserContext context, PdfRequest request, string? header, string? footer, int timeoutMs, CancellationToken token)
+    private async Task<byte[]> RenderOnBrowserAsync(
+        IBrowser browser, PdfRequest request, string? header, string? footer, int timeoutMs, CancellationToken token)
     {
-        var page = await context.NewPageAsync();
+        if (_options.ShareBrowserContext)
+        {
+            var page = await browser.DefaultContext.NewPageAsync();
+            try
+            {
+                return await RenderPageAsync(page, request, header, footer, timeoutMs, token);
+            }
+            finally
+            {
+                await SafeAsync(() => page.CloseAsync(), "close page");
+            }
+        }
+
+        var context = await browser.CreateBrowserContextAsync();
+        try
+        {
+            return await RenderPageAsync(await context.NewPageAsync(), request, header, footer, timeoutMs, token);
+        }
+        finally
+        {
+            await SafeAsync(() => context.CloseAsync(), "close browser context");
+        }
+    }
+
+    private async Task SafeAsync(Func<Task> action, string what)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Failed to {What}", what);
+        }
+    }
+
+    private async Task<byte[]> RenderPageAsync(
+        IPage page, PdfRequest request, string? header, string? footer, int timeoutMs, CancellationToken token)
+    {
         page.DefaultTimeout = timeoutMs;
         page.DefaultNavigationTimeout = timeoutMs;
 

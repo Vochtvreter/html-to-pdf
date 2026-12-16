@@ -6,7 +6,7 @@ public abstract class PdfRenderException(string message, Exception? inner = null
 /// <summary>The request is invalid (HTTP 400).</summary>
 public sealed class PdfRequestValidationException(string message) : PdfRenderException(message);
 
-/// <summary>Too many requests are already waiting (HTTP 503).</summary>
+/// <summary>Too many requests are already waiting (HTTP 429).</summary>
 public sealed class RendererBusyException(string message) : PdfRenderException(message);
 
 /// <summary>The render did not finish within its time budget (HTTP 504).</summary>

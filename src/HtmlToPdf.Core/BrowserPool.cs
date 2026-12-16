@@ -211,7 +211,9 @@ public sealed class BrowserPool : IAsyncDisposable
             "--metrics-recording-only",
             "--no-first-run",
             "--no-default-browser-check",
-            "--disable-features=Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider",
+            // site-per-process off: one renderer per page instead of one per frame origin (less memory).
+            // WebUI omnibox popups are preloaded by default and cost ~85MB for nothing in headless use.
+            "--disable-features=site-per-process,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider,BlinkGenPropertyTrees,WebUIOmniboxPopup,WebUIOmniboxAimPopup",
         };
         args.AddRange(_options.ExtraBrowserArgs);
 
@@ -221,6 +223,7 @@ public sealed class BrowserPool : IAsyncDisposable
             HeadlessMode = HeadlessMode.Shell,
             Args = [.. args],
             DefaultViewport = null,
+            Pipe = true, // talk to Chrome over a pipe instead of a local WebSocket
             ProtocolTimeout = Math.Max(_options.MaxTimeoutMs, 60_000) + 30_000,
             Timeout = 60_000,
         };

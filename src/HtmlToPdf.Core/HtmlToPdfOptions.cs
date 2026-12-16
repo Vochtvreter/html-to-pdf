@@ -22,7 +22,7 @@ public sealed class HtmlToPdfOptions
     /// <summary>Maximum number of renders running at the same time across all browsers. 0 = 2 x CPU cores.</summary>
     public int MaxConcurrentRenders { get; set; }
 
-    /// <summary>Maximum number of requests waiting for a render slot. Requests beyond this are rejected (HTTP 503)
+    /// <summary>Maximum number of requests waiting for a render slot. Requests beyond this are rejected (HTTP 429)
     /// instead of piling up. 0 = unlimited.</summary>
     public int MaxQueueLength { get; set; } = 200;
 
@@ -49,6 +49,14 @@ public sealed class HtmlToPdfOptions
     /// <summary>Download &lt;img src="http..."&gt; in header/footer templates and inline them as data URIs.
     /// Chrome does not load remote resources in header/footer templates, so without this logos stay blank.</summary>
     public bool InlineTemplateImages { get; set; } = true;
+
+    /// <summary>Run every job in the browser's shared default context instead of a fresh incognito context.
+    /// Jobs then share the HTTP and image cache (logos, CSS, fonts, repeated photos are fetched and decoded once),
+    /// which is much faster for heavy reports, but cookies/storage are shared too. Only enable for trusted sites.</summary>
+    public bool ShareBrowserContext { get; set; }
+
+    /// <summary>Retry a job once on a fresh browser when its browser crashed mid-render.</summary>
+    public bool RetryOnBrowserCrash { get; set; } = true;
 
     /// <summary>Extra Chromium command line switches.</summary>
     public string[] ExtraBrowserArgs { get; set; } = [];

@@ -42,7 +42,7 @@ static async Task<IResult> RenderAsync(PdfRequest request, bool? download, IPdfR
     catch (RendererBusyException ex)
     {
         http.Response.Headers.RetryAfter = "2";
-        return Results.Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable, title: "Busy");
+        return Results.Problem(ex.Message, statusCode: StatusCodes.Status429TooManyRequests, title: "Busy");
     }
     catch (RenderTimeoutException ex)
     {
