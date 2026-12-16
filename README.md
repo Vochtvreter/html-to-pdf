@@ -45,6 +45,34 @@ curl -o report.pdf -X POST http://localhost:8080/pdf \
 `examples/` holds a header and footer that reproduce the sample condition report layout
 (logo, title, customer address, rule line / date, page x/y), and the request that uses them.
 
+### The sample condition report
+
+`examples/report-request.json` reproduces the Gotenberg reference PDF for the test report: same paper size
+(8.27in x 11.7in, as Gotenberg uses), 7 pages, identical page breaks, and the page content is pixel-identical at
+60 dpi; header and footer text positions match to within 0.2pt. Things that matter for this page:
+
+- **`disableJavaScript: true`.** The report is fully server-rendered, but with JavaScript on, every PDF boots the
+  Blazor WebAssembly runtime (~250 extra `_framework` downloads per page), which costs ~6 s and ~350 MB of renderer
+  memory per PDF and produces exactly the same output. With JavaScript off a PDF takes ~4.5 s and ~85 MB.
+- **Block Google Fonts.** The page maps `Inter` to the local Liberation Sans, and the reference PDF uses Liberation
+  Sans, but the page also loads Inter from Google Fonts, which would win. Blocking `fonts.googleapis.com` and
+  `fonts.gstatic.com` gives the reference fonts and saves the downloads.
+- Margins: top `20mm`, bottom `0.4in`, left/right `10mm`. Chrome adds its own padding below a footer template, so
+  the footer uses `margin-bottom:-12px` to sit where Gotenberg's did.
+
+Smoke test against the real page (Docker, 4 cores, JavaScript off), all requests returned the 7-page PDF:
+
+| Simultaneous requests | Limits | Wall time | Per request (median / max) | Peak container memory |
+| --- | --- | --- | --- | --- |
+| 1 | none | 4.4 s | 4.4 s | 228 MB |
+| 12 | none (8 parallel) | 11.6 s | 6.6 s / 11.6 s | 700 MB |
+| 24 | none (8 parallel) | 18.4 s | 12.2 s / 18.3 s | 895 MB |
+| 48 | none (8 parallel) | 35.5 s | 18.3 s / 35.3 s | 910 MB |
+| 12 | `--cpus=2 --memory=1g` (4 parallel) | 17.2 s | 11.6 s / 17.0 s | 500 MB |
+
+With JavaScript on, 12 simultaneous requests took 38.6 s and peaked at 2.9 GB; in a 1 GB container Chrome's
+renderers ran out of memory and 10 of 12 failed with `502 Page crashed` (the service itself stayed up).
+
 ## API
 
 | Endpoint | |
@@ -81,6 +109,7 @@ HTTP error), `429` queue full (retry later), `504` render timed out.
 | `timeoutMs` | `60000` | Total budget for this job (capped by `MaxTimeoutMs`). |
 | `viewportWidth/Height` | `1280x1024` | |
 | `disableJavaScript` | `false` | Print the server-rendered HTML only. Much cheaper for pre-rendered pages (e.g. Blazor Server with prerendering: no SignalR circuit per PDF). |
+| `blockUrls` | | URL patterns the page may not load (`*` wildcard), e.g. `["*fonts.googleapis.com*"]`. Uses Chrome's network-level blocking, no per-request interception cost. |
 | `httpHeaders` | | Extra headers for every request the page makes (auth, `Accept-Language`). |
 | `outline` / `tagged` | `false` | PDF bookmarks / tagged (accessible) PDF. |
 
@@ -103,6 +132,7 @@ Settings live in the `HtmlToPdf` section of `appsettings.json` and can be set wi
 | `InlineTemplateImages` | `true` | Inline remote images in header/footer templates. |
 | `ExecutablePath` | | Chrome binary. Without it (outside Docker), a matching `chrome-headless-shell` is downloaded on first start. |
 | `WarmUpOnStart` | `true` | Start browsers at boot. |
+| `BlockedUrls` | | URL patterns blocked for every request (added to the request's `blockUrls`). |
 | `ExtraBrowserArgs` | | Extra Chromium switches. |
 
 The date in a footer (`<span class="date">`) uses the container's time zone: set `TZ`.

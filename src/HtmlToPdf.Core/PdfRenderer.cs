@@ -143,6 +143,12 @@ public sealed class PdfRenderer(
             string.Equals(request.MediaType, "screen", StringComparison.OrdinalIgnoreCase) ? MediaType.Screen : MediaType.Print);
         if (request.DisableJavaScript == true) await page.SetJavaScriptEnabledAsync(false);
         if (request.HttpHeaders is { Count: > 0 }) await page.SetExtraHttpHeadersAsync(request.HttpHeaders);
+        string[] blocked = [.. _options.BlockedUrls, .. request.BlockUrls ?? []];
+        if (blocked.Length > 0)
+        {
+            // Blocking in the network stack is much cheaper than request interception (no round trip per request).
+            await page.Client.SendAsync("Network.setBlockedURLs", new { urls = blocked });
+        }
 
         var waitUntil = new[] { ParseWaitUntil(request.WaitUntil) };
         if (request.Url is not null)

@@ -77,6 +77,10 @@ public sealed class PdfRequest
     /// <summary>Extra HTTP headers sent with every request the page makes (e.g. Authorization, Accept-Language).</summary>
     public Dictionary<string, string>? HttpHeaders { get; set; }
 
+    /// <summary>URL patterns the page may not load, e.g. "*fonts.googleapis.com*". Wildcards '*' are supported.
+    /// Blocking third-party fonts, analytics or trackers speeds up rendering. Added to the server's BlockedUrls.</summary>
+    public string[]? BlockUrls { get; set; }
+
     /// <summary>Embed a document outline (bookmarks) generated from headings.</summary>
     public bool? Outline { get; set; }
 

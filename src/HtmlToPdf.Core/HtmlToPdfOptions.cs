@@ -58,6 +58,9 @@ public sealed class HtmlToPdfOptions
     /// <summary>Retry a job once on a fresh browser when its browser crashed mid-render.</summary>
     public bool RetryOnBrowserCrash { get; set; } = true;
 
+    /// <summary>URL patterns (wildcard '*') that pages are never allowed to load, for every request.</summary>
+    public string[] BlockedUrls { get; set; } = [];
+
     /// <summary>Extra Chromium command line switches.</summary>
     public string[] ExtraBrowserArgs { get; set; } = [];
 
