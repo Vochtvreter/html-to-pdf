@@ -23,6 +23,57 @@ Chrome-based converters slow or crash under load is how the browser is driven, n
 First measurement on a 4-core machine with a report-like page (40 photos, header, footer, 5 pages):
 48 simultaneous requests, all succeeded in ~11 s (14.5 s in Docker limited to 2 CPUs / 1 GB, peak ~150 MB).
 
+## Compared with Gotenberg
+
+Head-to-head on the real test report (7 pages, ~55 photos, header and footer), same machine,
+same Docker limits, each run in a fresh container. Gotenberg was tested in two versions (8.40 and 8.26), both out
+of the box ("default": JavaScript on, 30 s API timeout) and tuned as far as its options allow ("tuned": JavaScript
+off, 300 s timeout, Google Fonts and thumbnails denied). All produce the same 7-page PDF.
+
+**48 PDFs requested at the same time, 4 CPUs:**
+
+| | Successful PDFs per second | Failed | Wall time | Slowest request | CPU per PDF | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| **This service** | **2.86** | **0 / 48** | **16.8 s** | **16.7 s** | **1.0 s** | 860 MB |
+| Gotenberg 8.40 tuned | 1.05 | 0 / 48 | 45.8 s | 45.8 s | 2.3 s | 773 MB |
+| Gotenberg 8.26 tuned | 0.36 | 0 / 48 | 133.1 s | 133.1 s | 2.2 s | 520 MB |
+| Gotenberg 8.40 default | 0 | 48 / 48 | | | | 2.5 GB |
+| Gotenberg 8.26 default | 0.17 | 43 / 48 | | | | 495 MB |
+
+- **2.7x the throughput of the best-tuned Gotenberg** (8.40), and 8x that of 8.26, which converts one page at a time.
+- **No failures at any load** for this service, also with 2 CPUs and 1 GB (1.78 PDFs/s at 48 at once, peak 507 MB).
+- **Default Gotenberg fails from 12 at once:** 8.40 loses 75–100% of requests, 8.26 58–90%. Requests run into the 30 s timeout, and in a
+  1 GB container Chrome is OOM-killed (8.40 default fails 5 of 6 already at 6 at once). This is the crash the
+  current setup hits at ~12 PDFs.
+
+![Throughput](bench/gotenberg/results/charts/throughput.png)
+![Failures](bench/gotenberg/results/charts/failures.png)
+
+### Where the difference comes from
+
+Starting from this service with exactly Gotenberg's default request, then adding one change at a time
+(4 CPUs, 12 and 48 at once):
+
+| Change | Gain |
+| --- | --- |
+| JavaScript off (no Blazor WebAssembly boot per PDF) | **3.8x** (0.26 → 0.98 PDFs/s at 12 at once) |
+| Shared, pooled photo downloads (`pooledFetchUrls`) | **1.55x** (1.84 → 2.86 at 48) |
+| Block Google Fonts and the unprinted thumbnails | **1.4x** (1.12 → 1.60 at 12, 1.32 → 1.84 at 48) |
+| `load` wait instead of network idle | 1.05–1.15x |
+| The engine itself, same settings as tuned Gotenberg | **1.6–1.8x** (1.60 vs 0.99 at 12, 1.84 vs 1.05 at 48; 1.0 vs 2.3 s CPU per PDF) |
+
+So most of the gain is in how the page is requested, and part of that (JavaScript off, URL blocking) can also be
+applied to Gotenberg. What Gotenberg cannot do is share photo downloads between jobs, and its per-job overhead
+(a fresh browser context per conversion, so nothing is reused between jobs) costs ~1.7x on top.
+
+![Ablation](bench/gotenberg/results/charts/ablation.png)
+![Latency](bench/gotenberg/results/charts/latency.png)
+![Memory](bench/gotenberg/results/charts/memory.png)
+
+The scripts, raw results and how to reproduce them are in [bench/gotenberg](bench/gotenberg/README.md). Every
+optimization that was measured, including the ones that did not help, is in
+[docs/performance.md](docs/performance.md).
+
 ## Run it
 
 ```bash
