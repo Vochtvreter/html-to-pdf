@@ -1,0 +1,124 @@
+# HtmlToPdf
+
+A small .NET 10 service that prints web pages to PDF. Send it a URL (or raw HTML), optionally with an HTML
+header and footer, and get a PDF back. It runs in Docker and is built to handle many PDFs at the same time
+without falling over.
+
+## Why not just Gotenberg / a browser per request?
+
+The output has to look exactly like Chrome's print output, so the engine is Chrome. What usually makes
+Chrome-based converters slow or crash under load is how the browser is driven, not the browser itself:
+
+| Problem | What this service does |
+| --- | --- |
+| Starting a browser (or a heavy browser setup) per document | One long-lived, warm `chrome-headless-shell` process (the stripped-down headless build of Chrome). Each job gets its own **incognito browser context** in that process: isolated cookies/storage, created in milliseconds. |
+| Everything runs at once, memory spikes, the process is OOM-killed | A hard cap on parallel renders (default `2 x CPU cores`). Extra requests wait in a queue. When the queue is full the service answers `503` with `Retry-After` instead of crashing. |
+| Memory creeps up over time | Each browser is recycled after N renders (default 500), gracefully: new jobs go to a fresh browser, the old one is closed when its running jobs finish. |
+| A browser crash takes the service down | A crashed browser is detected and replaced automatically; only the jobs in flight on it fail. |
+| Logos in header/footer stay blank | Chrome renders header/footer templates offline. Remote `<img>` sources in templates are downloaded once, cached and inlined as data URIs. |
+| Images not loaded yet when printing | After the page settles, the service forces lazy images to load and waits for all images and web fonts. |
+
+First measurement on a 4-core machine with a report-like page (40 photos, header, footer, 5 pages):
+48 simultaneous requests, all succeeded in ~11 s (14.5 s in Docker limited to 2 CPUs / 1 GB, peak ~150 MB).
+
+## Run it
+
+```bash
+docker compose up --build
+# or
+docker build -t htmltopdf .
+docker run --rm -p 8080:8080 --init htmltopdf
+```
+
+```bash
+# simplest call
+curl -o page.pdf "http://localhost:8080/pdf?url=https://example.com"
+
+# full JSON API
+curl -o report.pdf -X POST http://localhost:8080/pdf \
+  -H "Content-Type: application/json" \
+  --data @examples/report-request.json
+```
+
+`examples/` holds a header and footer that reproduce the sample condition report layout
+(logo, title, customer address, rule line / date, page x/y), and the request that uses them.
+
+## API
+
+| Endpoint | |
+| --- | --- |
+| `POST /pdf` | JSON body (below). Returns `application/pdf`. Add `?download=true` for an attachment file name. |
+| `GET /pdf?url=...` | Same, with the common options as query parameters. |
+| `GET /health` | Liveness plus pool statistics. |
+| `GET /stats` | Pool statistics: active renders, queued requests, browsers, renders completed. |
+
+Errors are `application/problem+json`: `400` invalid request, `502` page could not be loaded (or returned an
+HTTP error), `503` queue full (retry later), `504` render timed out.
+
+### Request body
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `url` | | Page to print (http/https). Either `url` or `html` is required. |
+| `html` | | Raw HTML to print instead of a URL. |
+| `headerHtml` / `footerHtml` | | HTML repeated on every page. Chrome placeholders: `<span class="pageNumber">`, `totalPages`, `date`, `title`, `url`. Style everything inline; external CSS is not loaded. |
+| `format` | `A4` | A0–A6, Letter, Legal, Tabloid, Ledger. |
+| `width` / `height` | | Custom paper size, e.g. `"210mm"`. Overrides `format`. |
+| `landscape` | `false` | |
+| `printBackground` | `true` | |
+| `preferCssPageSize` | `false` | Use the page's `@page { size }`. |
+| `scale` | `1` | 0.1–2. |
+| `marginTop/Bottom/Left/Right` | `10mm` | Top defaults to `25mm` with a header, bottom to `18mm` with a footer. |
+| `pageRanges` | all | e.g. `"1-3, 5"`. |
+| `waitUntil` | `networkidle0` | `load`, `domcontentloaded`, `networkidle0`, `networkidle2`. |
+| `waitForSelector` | | CSS selector that must exist before printing. |
+| `waitForFunction` | | JS expression that must become truthy, e.g. `window.reportReady === true`. |
+| `waitForImages` | `true` | Wait for all images (lazy ones too) and fonts. |
+| `delayMs` | | Extra wait before printing. |
+| `mediaType` | `print` | `print` or `screen` CSS. |
+| `timeoutMs` | `60000` | Total budget for this job (capped by `MaxTimeoutMs`). |
+| `viewportWidth/Height` | `1280x1024` | |
+| `disableJavaScript` | `false` | Print the server-rendered HTML only. Much cheaper for pre-rendered pages (e.g. Blazor Server with prerendering: no SignalR circuit per PDF). |
+| `httpHeaders` | | Extra headers for every request the page makes (auth, `Accept-Language`). |
+| `outline` / `tagged` | `false` | PDF bookmarks / tagged (accessible) PDF. |
+
+## Configuration
+
+Settings live in the `HtmlToPdf` section of `appsettings.json` and can be set with environment variables
+(`HtmlToPdf__MaxConcurrentRenders=8`).
+
+| Setting | Default | |
+| --- | --- | --- |
+| `MaxConcurrentRenders` | `0` (= 2 x cores) | Hard cap on parallel renders. The main knob: lower it for very heavy pages. |
+| `MaxQueueLength` | `200` | Requests allowed to wait. Beyond this: `503`. `0` = unlimited. |
+| `BrowserCount` | `1` | Chrome processes. More than one spreads work and limits the impact of a crash. |
+| `RecycleBrowserAfterRenders` | `500` | `0` = never. |
+| `DefaultTimeoutMs` / `MaxTimeoutMs` | `60000` / `180000` | |
+| `AllowedHosts` | any | Restrict which hosts may be printed (`reports.example.com`, `*.example.com`). Strongly recommended when the service is reachable by others, to prevent it being used to reach internal addresses. |
+| `AllowHtmlContent` | `true` | Allow the `html` field. |
+| `InlineTemplateImages` | `true` | Inline remote images in header/footer templates. |
+| `ExecutablePath` | | Chrome binary. Without it (outside Docker), a matching `chrome-headless-shell` is downloaded on first start. |
+| `WarmUpOnStart` | `true` | Start browsers at boot. |
+| `ExtraBrowserArgs` | | Extra Chromium switches. |
+
+The date in a footer (`<span class="date">`) uses the container's time zone: set `TZ`.
+
+## Use as a library
+
+`src/HtmlToPdf.Core` has no ASP.NET dependency:
+
+```csharp
+services.AddHtmlToPdf(o => o.MaxConcurrentRenders = 8);
+// ...
+byte[] pdf = await renderer.RenderAsync(new PdfRequest { Url = "https://example.com", FooterHtml = "..." });
+```
+
+## Development
+
+```bash
+dotnet build
+dotnet run --project src/HtmlToPdf.Api          # downloads chrome-headless-shell on first run
+PUPPETEER_EXECUTABLE_PATH=/path/to/chrome-headless-shell dotnet test   # browser tests run only with a browser
+```
+
+The Docker image uses Chrome for Testing's linux64 build, so it is amd64 only.

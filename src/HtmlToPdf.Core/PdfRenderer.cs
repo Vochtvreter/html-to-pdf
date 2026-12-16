@@ -1,0 +1,260 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using PuppeteerSharp;
+using PuppeteerSharp.Media;
+
+namespace HtmlToPdf.Core;
+
+public interface IPdfRenderer
+{
+    /// <summary>Renders the request to a PDF and returns its bytes.</summary>
+    Task<byte[]> RenderAsync(PdfRequest request, CancellationToken ct = default);
+}
+
+public sealed class PdfRenderer(
+    BrowserPool pool,
+    TemplateImageInliner inliner,
+    IOptions<HtmlToPdfOptions> options,
+    ILogger<PdfRenderer> logger) : IPdfRenderer
+{
+    private readonly HtmlToPdfOptions _options = options.Value;
+
+    // Chrome prints header/footer templates without backgrounds/colours unless told otherwise, and with a
+    // default font size so small it is unreadable. These defaults can be overridden by the template's own CSS.
+    private const string TemplatePrelude =
+        "<style>html{-webkit-print-color-adjust:exact;print-color-adjust:exact;}" +
+        "body{margin:0;font-size:10px;}</style>";
+
+    private const string WaitForAssetsScript = """
+        async () => {
+          document.querySelectorAll('img[loading="lazy"]').forEach(i => i.loading = 'eager');
+          const pending = Array.from(document.images).filter(i => !i.complete);
+          await Promise.all(pending.map(i => new Promise(r => {
+            i.addEventListener('load', r, { once: true });
+            i.addEventListener('error', r, { once: true });
+          })));
+          if (document.fonts && document.fonts.ready) await document.fonts.ready;
+          return pending.length;
+        }
+        """;
+
+    public async Task<byte[]> RenderAsync(PdfRequest request, CancellationToken ct = default)
+    {
+        Validate(request);
+
+        var timeoutMs = Math.Clamp(request.TimeoutMs ?? _options.DefaultTimeoutMs, 1_000, _options.MaxTimeoutMs);
+        using var timeout = new CancellationTokenSource(timeoutMs);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        var token = linked.Token;
+        var sw = Stopwatch.StartNew();
+
+        try
+        {
+            // Prepare templates before taking a browser slot (may download a logo once).
+            var header = request.HeaderHtml;
+            var footer = request.FooterHtml;
+            if (_options.InlineTemplateImages)
+            {
+                header = await inliner.InlineAsync(header, token);
+                footer = await inliner.InlineAsync(footer, token);
+            }
+
+            await using var lease = await pool.AcquireAsync(token);
+            var queuedMs = sw.ElapsedMilliseconds;
+
+            var context = await lease.Browser.CreateBrowserContextAsync();
+            try
+            {
+                var pdf = await RenderInContextAsync(context, request, header, footer, timeoutMs, token);
+                logger.LogInformation("Rendered {Target} in {Elapsed} ms (queued {Queued} ms, {Bytes} bytes)",
+                    Describe(request), sw.ElapsedMilliseconds, queuedMs, pdf.Length);
+                return pdf;
+            }
+            finally
+            {
+                try
+                {
+                    await context.CloseAsync();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Failed to close browser context");
+                }
+            }
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new RenderTimeoutException($"Rendering did not finish within {timeoutMs} ms.", ex);
+        }
+        catch (WaitTaskTimeoutException ex)
+        {
+            throw new RenderTimeoutException($"Rendering did not finish within {timeoutMs} ms: {ex.Message}", ex);
+        }
+    }
+
+    private async Task<byte[]> RenderInContextAsync(
+        IBrowserContext context, PdfRequest request, string? header, string? footer, int timeoutMs, CancellationToken token)
+    {
+        var page = await context.NewPageAsync();
+        page.DefaultTimeout = timeoutMs;
+        page.DefaultNavigationTimeout = timeoutMs;
+
+        await page.SetViewportAsync(new ViewPortOptions
+        {
+            Width = request.ViewportWidth ?? _options.ViewportWidth,
+            Height = request.ViewportHeight ?? _options.ViewportHeight,
+        });
+        await page.EmulateMediaTypeAsync(
+            string.Equals(request.MediaType, "screen", StringComparison.OrdinalIgnoreCase) ? MediaType.Screen : MediaType.Print);
+        if (request.DisableJavaScript == true) await page.SetJavaScriptEnabledAsync(false);
+        if (request.HttpHeaders is { Count: > 0 }) await page.SetExtraHttpHeadersAsync(request.HttpHeaders);
+
+        var waitUntil = new[] { ParseWaitUntil(request.WaitUntil) };
+        if (request.Url is not null)
+        {
+            IResponse? response;
+            try
+            {
+                response = await page.GoToAsync(request.Url, new NavigationOptions { Timeout = timeoutMs, WaitUntil = waitUntil })
+                    .WaitAsync(token);
+            }
+            catch (NavigationException ex) when (ex.Message.Contains("Timeout", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RenderTimeoutException($"Loading {request.Url} did not finish within {timeoutMs} ms.", ex);
+            }
+            catch (NavigationException ex)
+            {
+                throw new NavigationFailedException($"Could not load {request.Url}: {ex.Message}", ex);
+            }
+            if (response is { Ok: false })
+                throw new NavigationFailedException($"{request.Url} responded with HTTP {(int)response.Status}.");
+        }
+        else
+        {
+            // networkidle is not supported for SetContent; wait for load and then for the network separately.
+            await page.SetContentAsync(request.Html!, new SetContentOptions { Timeout = timeoutMs, WaitUntil = [WaitUntilNavigation.Load] })
+                .WaitAsync(token);
+            if (waitUntil[0] is WaitUntilNavigation.Networkidle0 or WaitUntilNavigation.Networkidle2)
+                await page.WaitForNetworkIdleAsync(new WaitForNetworkIdleOptions { Timeout = timeoutMs, IdleTime = 300 }).WaitAsync(token);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.WaitForSelector))
+            await page.WaitForSelectorAsync(request.WaitForSelector, new WaitForSelectorOptions { Timeout = timeoutMs }).WaitAsync(token);
+
+        if (!string.IsNullOrWhiteSpace(request.WaitForFunction))
+            await page.WaitForExpressionAsync(request.WaitForFunction, new WaitForFunctionOptions { Timeout = timeoutMs, PollingInterval = 100 })
+                .WaitAsync(token);
+
+        if (request.WaitForImages != false && request.DisableJavaScript != true)
+            await page.EvaluateFunctionAsync<int>(WaitForAssetsScript).WaitAsync(token);
+
+        if (request.DelayMs is > 0)
+            await Task.Delay(Math.Min(request.DelayMs.Value, timeoutMs), token);
+
+        var pdfOptions = BuildPdfOptions(request, header, footer, timeoutMs);
+        return await page.PdfDataAsync(pdfOptions).WaitAsync(token);
+    }
+
+    internal static PdfOptions BuildPdfOptions(PdfRequest request, string? header, string? footer, int timeoutMs)
+    {
+        var hasHeader = !string.IsNullOrWhiteSpace(header);
+        var hasFooter = !string.IsNullOrWhiteSpace(footer);
+        var pdf = new PdfOptions
+        {
+            PrintBackground = request.PrintBackground ?? true,
+            Landscape = request.Landscape ?? false,
+            PreferCSSPageSize = request.PreferCssPageSize ?? false,
+            Scale = request.Scale ?? 1m,
+            PageRanges = request.PageRanges ?? string.Empty,
+            Outline = request.Outline ?? false,
+            Tagged = request.Tagged ?? false,
+            Timeout = timeoutMs,
+            MarginOptions = new MarginOptions
+            {
+                // Leave room for the header/footer if the caller did not size the margins themselves.
+                Top = request.MarginTop ?? (hasHeader ? "25mm" : "10mm"),
+                Bottom = request.MarginBottom ?? (hasFooter ? "18mm" : "10mm"),
+                Left = request.MarginLeft ?? "10mm",
+                Right = request.MarginRight ?? "10mm",
+            },
+        };
+
+        if (!string.IsNullOrWhiteSpace(request.Width) || !string.IsNullOrWhiteSpace(request.Height))
+        {
+            pdf.Width = request.Width;
+            pdf.Height = request.Height;
+        }
+        else
+        {
+            pdf.Format = ParseFormat(request.Format);
+        }
+
+        if (hasHeader || hasFooter)
+        {
+            pdf.DisplayHeaderFooter = true;
+            // An empty template must still be supplied, otherwise Chrome prints its default title/date/url.
+            pdf.HeaderTemplate = hasHeader ? TemplatePrelude + header : "<span></span>";
+            pdf.FooterTemplate = hasFooter ? TemplatePrelude + footer : "<span></span>";
+        }
+        return pdf;
+    }
+
+    private void Validate(PdfRequest request)
+    {
+        var hasUrl = !string.IsNullOrWhiteSpace(request.Url);
+        var hasHtml = !string.IsNullOrEmpty(request.Html);
+        if (hasUrl == hasHtml)
+            throw new PdfRequestValidationException("Provide exactly one of 'url' or 'html'.");
+
+        if (hasHtml && !_options.AllowHtmlContent)
+            throw new PdfRequestValidationException("Rendering raw HTML is disabled on this server.");
+
+        if (hasUrl)
+        {
+            if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                throw new PdfRequestValidationException("'url' must be an absolute http(s) URL.");
+            if (_options.AllowedHosts.Length > 0 && !_options.AllowedHosts.Any(h => HostMatches(uri.Host, h)))
+                throw new PdfRequestValidationException($"Host '{uri.Host}' is not allowed.");
+            request.Url = uri.AbsoluteUri;
+        }
+
+        if (request.Scale is < 0.1m or > 2m)
+            throw new PdfRequestValidationException("'scale' must be between 0.1 and 2.");
+        _ = ParseWaitUntil(request.WaitUntil);
+        if (string.IsNullOrWhiteSpace(request.Width) && string.IsNullOrWhiteSpace(request.Height))
+            _ = ParseFormat(request.Format);
+    }
+
+    internal static bool HostMatches(string host, string pattern) =>
+        pattern.StartsWith("*.", StringComparison.Ordinal)
+            ? host.EndsWith(pattern[1..], StringComparison.OrdinalIgnoreCase) || host.Equals(pattern[2..], StringComparison.OrdinalIgnoreCase)
+            : host.Equals(pattern, StringComparison.OrdinalIgnoreCase);
+
+    private static WaitUntilNavigation ParseWaitUntil(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "networkidle0" => WaitUntilNavigation.Networkidle0,
+        "networkidle2" => WaitUntilNavigation.Networkidle2,
+        "load" => WaitUntilNavigation.Load,
+        "domcontentloaded" => WaitUntilNavigation.DOMContentLoaded,
+        _ => throw new PdfRequestValidationException("'waitUntil' must be load, domcontentloaded, networkidle0 or networkidle2."),
+    };
+
+    private static PaperFormat ParseFormat(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "a4" => PaperFormat.A4,
+        "a0" => PaperFormat.A0,
+        "a1" => PaperFormat.A1,
+        "a2" => PaperFormat.A2,
+        "a3" => PaperFormat.A3,
+        "a5" => PaperFormat.A5,
+        "a6" => PaperFormat.A6,
+        "letter" => PaperFormat.Letter,
+        "legal" => PaperFormat.Legal,
+        "tabloid" => PaperFormat.Tabloid,
+        "ledger" => PaperFormat.Ledger,
+        _ => throw new PdfRequestValidationException("Unknown 'format'. Use A0-A6, Letter, Legal, Tabloid or Ledger."),
+    };
+
+    private static string Describe(PdfRequest r) => r.Url ?? $"inline HTML ({r.Html!.Length} chars)";
+}
