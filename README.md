@@ -79,8 +79,8 @@ optimization that was measured, including the ones that did not help, is in
 ```bash
 docker compose up --build
 # or
-docker build -t htmltopdf .
-docker run --rm -p 8080:8080 --init htmltopdf
+docker build -t html-to-pdf .
+docker run --rm -p 8080:8080 --init html-to-pdf
 ```
 
 ```bash

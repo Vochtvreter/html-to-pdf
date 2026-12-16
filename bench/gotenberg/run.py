@@ -6,7 +6,7 @@ come from the container's cgroup (v1 or v2), sampled every 100 ms.
 
 usage: python3 run.py --out results.jsonl --configs ours,g840-default --limits 4cpu,2cpu-1g --levels 1,6,12,24,48
 Environment: PROXY (optional outbound proxy, e.g. in a sandbox), NSSDB (optional host dir with an NSS db
-that trusts the proxy CA), OURS_IMAGE (default htmltopdf:latest).
+that trusts the proxy CA), OURS_IMAGE (default html-to-pdf:latest).
 """
 import argparse, base64, copy, json, os, statistics, subprocess, threading, time, urllib.request, uuid
 import concurrent.futures as cf
@@ -16,7 +16,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 REQ = json.load(open(os.path.join(REPO, 'examples', 'report-request.json')))
 PROXY = os.environ.get('PROXY', '')
 NSSDB = os.environ.get('NSSDB', '')
-OURS_IMAGE = os.environ.get('OURS_IMAGE', 'htmltopdf:latest')
+OURS_IMAGE = os.environ.get('OURS_IMAGE', 'html-to-pdf:latest')
 LOGO = 'https://assets.example.com/reports/default.png'
 
 LIMITS = {

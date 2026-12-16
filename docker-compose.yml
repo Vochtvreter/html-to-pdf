@@ -1,7 +1,7 @@
 services:
-  htmltopdf:
+  html-to-pdf:
     build: .
-    image: htmltopdf:latest
+    image: html-to-pdf:latest
     ports:
       - "8080:8080"
     environment:

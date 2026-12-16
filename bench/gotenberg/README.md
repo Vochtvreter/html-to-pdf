@@ -4,7 +4,7 @@ Head-to-head benchmark on the sample condition report (7 pages, ~55 photos), sam
 Results from 2026-12-16 are in `results/` (raw JSON lines and charts).
 
 ```bash
-docker build -t htmltopdf:latest .
+docker build -t html-to-pdf:latest .
 docker pull gotenberg/gotenberg:8.40.0 && docker pull gotenberg/gotenberg:8.26.0
 # main matrix: 5 configs x 2 limits (4 CPU; 2 CPU + 1 GB) x concurrency 1, 6, 12, 24, 48
 python3 bench/gotenberg/run.py --out main.jsonl --pdfdir pdfs
